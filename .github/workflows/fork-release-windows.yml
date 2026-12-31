@@ -1,0 +1,188 @@
+name: fork-release-windows
+# Lightweight Windows x64-only portable release build for TGIR0/horizon-launcher-unofficial.
+# Compiles only launcher/ (never the game engine). Signed with FORK_RELEASE_SIGNING_KEY.
+# Official game builds and Mod SDKs come verified straight from horizon-rust/horizon.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit SHA or ref to build
+        type: string
+        required: false
+        default: main
+      dry_run:
+        description: Build and verify without publishing a GitHub release
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify without publishing a GitHub release
+        type: boolean
+        required: false
+        default: false
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - ".github/workflows/fork-sync.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-windows
+  cancel-in-progress: false
+
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  HORIZON_NO_HEARTBEAT: "1"
+  HORIZON_MSA_CLIENT_ID: ""
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Windows x64 portable release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: launcher
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher
+          shared-key: horizon-launcher-windows-x64
+          cache-on-failure: true
+
+      - name: Compute monotonic release tag (launcher@0.2.N)
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE="0.2"
+          TAGS=$(gh release list --limit 100 --json tagName --jq '.[].tagName' || true)
+          NEXT=$(python - "$BASE" "$TAGS" <<'PY'
+          import sys
+          base = sys.argv[1].strip()
+          tags = sys.argv[2].splitlines()
+          prefix = f"launcher@{base}."
+          max_patch = 170
+          for tag in tags:
+              tag = tag.strip()
+              if tag.startswith(prefix):
+                  tail = tag[len(prefix):]
+                  if tail.isdigit():
+                      max_patch = max(max_patch, int(tail))
+          print(max_patch + 1)
+          PY
+          )
+          VER="${BASE}.${NEXT}"
+          TAG="launcher@${VER}"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building release $TAG"
+
+      - name: Isolate test environment
+        run: |
+          set -euo pipefail
+          for name in HORIZON_HOME HORIZON_LAUNCHER_HOME XDG_DATA_HOME XDG_CONFIG_HOME HORIZON_LAUNCHER_TRASH HORIZON_LAUNCHER_CLIPBOARD HORIZON_LAUNCHER_DESKTOP; do
+            path="${RUNNER_TEMP//\\//}/horizon-isolation/$name"
+            mkdir -p "$path"
+            echo "$name=$path" >> "$GITHUB_ENV"
+          done
+          echo "HORIZON_LAUNCHER_NO_SELF_UPDATE=1" >> "$GITHUB_ENV"
+          echo "HORIZON_NO_AUDIO=1" >> "$GITHUB_ENV"
+
+      - name: Run unit tests (offline and release-sign)
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path ../Cargo.toml -p horizon-release-sign
+          cargo test --locked --lib offline
+
+      - name: Build size-optimized Windows x64 portable binary
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "s"
+          CARGO_PROFILE_RELEASE_LTO: "thin"
+          CARGO_PROFILE_RELEASE_STRIP: "symbols"
+          RUSTFLAGS: "-C target-feature=+crt-static"
+          HORIZON_LAUNCHER_VERSION: ${{ steps.version.outputs.version }}
+          HORIZON_LAUNCHER_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin horizon-launcher
+          python -c 'import pathlib; p = pathlib.Path("target/release/horizon-launcher.exe"); print(f"Binary size: {p.stat().st_size/1024/1024:.2f} MiB")'
+          ./target/release/horizon-launcher.exe --version
+
+      - name: Package portable zip, sign with Ed25519, and verify signature
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          SIGNING_KEY_B64: ${{ secrets.FORK_RELEASE_SIGNING_KEY }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("out/horizon-launcher-windows-x64.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              zf.write("target/release/horizon-launcher.exe", "horizon-launcher.exe")
+              zf.write("../LICENSE", "LICENSE")
+          PY
+          (cd out && sha256sum -- horizon-launcher-windows-x64.zip) > out/SHA256SUMS
+
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          { printf 'horizon release %s\n' "$TAG"; cat out/SHA256SUMS; } > "$work/message"
+
+          if [ -n "$SIGNING_KEY_B64" ] && [ "$DRY_RUN" != "true" ]; then
+            printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$work/key.der"
+            openssl pkeyutl -sign -rawin -inkey "$work/key.der" -keyform DER -in "$work/message" -out "$work/sig"
+            { base64 < "$work/sig" | tr -d '\r\n'; echo; } > out/SHA256SUMS.sig
+            cargo run --locked --quiet --manifest-path ../Cargo.toml -p horizon-release-sign -- verify --repository "$GITHUB_REPOSITORY" --tag "$TAG" out
+          else
+            echo "Dry run or missing FORK_RELEASE_SIGNING_KEY: skipping repository verification."
+          fi
+          ls -lh out/
+
+      - name: Publish signed Windows GitHub Release
+        if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VER: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          COMMIT=$(git rev-parse --short=9 HEAD)
+          SIZE=$(python -c "import pathlib; p = pathlib.Path('out/horizon-launcher-windows-x64.zip'); print(f'{p.stat().st_size / 1024 / 1024:.2f} MiB')")
+          NOTES=$(cat <<EOF
+          Unofficial Windows x64 portable build based on [horizon-rust/horizon](https://github.com/horizon-rust/horizon) (\`launcher@\`, commit \`$COMMIT\`).
+
+          - **Archive:** \`horizon-launcher-windows-x64.zip\` ($SIZE, single portable \`horizon-launcher.exe\`)
+          - **Offline mode:** Local offline profiles (\`--name\`) with zero Mojang downloads, preparing directly from your existing local Prism Launcher (\`--prism-dir\`) or \`.minecraft\` folder.
+          - **Game & Mod SDKs:** Official Windows builds and Mod SDKs are fetched and Ed25519-verified straight from \`horizon-rust/horizon\`.
+          - **Self-update:** Signed with this fork's own Ed25519 key (\`SHA256SUMS.sig\`).
+          EOF
+          )
+          gh release create "$TAG" \
+            out/horizon-launcher-windows-x64.zip \
+            out/SHA256SUMS \
+            out/SHA256SUMS.sig \
+            --title "Horizon Launcher (Unofficial) $VER" \
+            --notes "$NOTES" \
+            --latest

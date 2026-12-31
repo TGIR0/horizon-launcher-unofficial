@@ -38,10 +38,10 @@ impl Launcher {
     fn glass_who_plays(&self) -> Div {
         let t = self.theme;
         let (uuid, name, status) = match self.accounts.selected() {
-            Some(a) => (
-                Some(a.uuid.clone()),
-                a.name.clone(),
-                match self.auth_status.get(&a.uuid) {
+            Some(a) => {
+                let is_offline = horizon_launcher::offline::is_account_offline(a);
+                let line = match self.auth_status.get(&a.uuid) {
+                    _ if is_offline => (Tone::Live, tr("Offline profile · local game files")),
                     Some(status)
                         if cfg!(target_os = "macos")
                             && status.state == account::session::State::SignInRequired =>
@@ -49,8 +49,9 @@ impl Launcher {
                         (Tone::Off, tr(status.label()))
                     }
                     _ => (Tone::Live, tr("Microsoft account · online servers too")),
-                },
-            ),
+                };
+                (Some(a.uuid.clone()), a.name.clone(), line)
+            }
             None => (
                 None,
                 tr("Sign in with Microsoft").to_string(),
@@ -115,12 +116,20 @@ impl Launcher {
         let idle = self.sign_in_state.is_none()
             || matches!(self.sign_in_state, Some(SignInState::Done(_)));
         let first = !has_accounts && self.sign_in_target.is_none();
-        let heading = if first {
+        let heading = if !configured && first {
+            tr("Play offline with local game files").to_string()
+        } else if first {
             tr("Play online with your Microsoft account").to_string()
         } else {
             title
         };
-        let note: AnyElement = if first && configured && self.sign_in_state.is_none() {
+        let note: AnyElement = if !configured && self.sign_in_state.is_none() {
+            div()
+                .child(tr(
+                    "Play offline using your own local Prism Launcher or Minecraft files. Nothing is downloaded from Mojang.",
+                ))
+                .into_any_element()
+        } else if first && configured && self.sign_in_state.is_none() {
             div()
                 .child(tr(
                     "Sign in with the account that owns Minecraft: Java Edition. Your name and \
@@ -133,7 +142,23 @@ impl Launcher {
         // Adding an account is the mockup's white button; signing one in again, the code,
         // the waiting and a needed restart keep their own buttons.
         let adds = idle && self.sign_in_target.is_none() && !self.sign_in_needs_restart();
-        let button: Option<AnyElement> = if configured && adds {
+        let button: Option<AnyElement> = if !configured && adds {
+            Some(
+                ui::button(
+                    "glass-add-offline".into(),
+                    tr("Add offline profile").into(),
+                    Kind::Primary,
+                    &t,
+                )
+                .w_full()
+                .mt(px(20.))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.open_offline_dialog();
+                    cx.notify();
+                }))
+                .into_any_element(),
+            )
+        } else if configured && adds {
             Some(
                 keyboard(
                     div()

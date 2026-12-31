@@ -248,6 +248,9 @@ fn status_within(
     progress: &dyn Fn(Phase),
     within: Option<Duration>,
 ) -> Status {
+    if crate::offline::is_offline_uuid(uuid) {
+        return crate::offline::offline_status();
+    }
     let result = (|| {
         progress(Phase::Queued);
         let _operation = lock_within(store, within)?;
@@ -282,6 +285,10 @@ fn statuses_within(
     if uuids.is_empty() {
         return Vec::new();
     }
+    let offline = crate::offline::offline_uuids();
+    if uuids.iter().all(|u| offline.contains(u)) {
+        return uuids.iter().map(|_| crate::offline::offline_status()).collect();
+    }
     let result = (|| {
         for uuid in uuids {
             progress(uuid, Phase::Queued);
@@ -296,9 +303,14 @@ fn statuses_within(
             uuids
                 .iter()
                 .zip(found)
-                .map(|(_, found)| match parse_secret(found) {
-                    Ok(secrets) => Status::from_secrets(secrets.as_ref()),
-                    Err(e) => Status::failed(&e),
+                .map(|(uuid, found)| {
+                    if offline.contains(uuid) {
+                        return crate::offline::offline_status();
+                    }
+                    match parse_secret(found) {
+                        Ok(secrets) => Status::from_secrets(secrets.as_ref()),
+                        Err(e) => Status::failed(&e),
+                    }
                 })
                 .collect(),
         )
@@ -432,6 +444,12 @@ pub(super) fn refresh_account_tracked(
     renew: bool,
     progress: &dyn Fn(Phase),
 ) -> Refreshed {
+    if crate::offline::is_account_offline(account) {
+        return Refreshed {
+            status: crate::offline::offline_status(),
+            profile_changed: false,
+        };
+    }
     let mut profile_changed = false;
     let result = (|| {
         progress(Phase::Queued);

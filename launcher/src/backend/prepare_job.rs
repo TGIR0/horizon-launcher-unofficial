@@ -276,10 +276,25 @@ fn run(
 // unchecked replacement binary. Its JVMs and file locks now share a killable
 // lifetime with their owner. Pass OS strings so paths need not be UTF-8.
 const WORKER: &str = "--horizon-prepare-worker";
+const PRISM_WORKER: &str = "--prism-dir";
 
 pub(super) fn linked(root: &Path, minecraft: &Path) -> Result<Command, String> {
     let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     cmd.arg(WORKER).arg(root).arg(minecraft);
+    Ok(cmd)
+}
+
+pub(super) fn linked_prism(
+    root: &Path,
+    prism_dir: &Path,
+    java_home: &Path,
+) -> Result<Command, String> {
+    let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    cmd.arg(WORKER)
+        .arg(root)
+        .arg(prism_dir)
+        .arg(java_home)
+        .arg(PRISM_WORKER);
     Ok(cmd)
 }
 
@@ -294,17 +309,44 @@ pub fn worker() -> Option<i32> {
     let result = match args.next() {
         None => super::prepare::sounds(&root, Some(&minecraft), &log).map(|_| ()),
         Some(java) => {
-            let server_jar = args.next().map(PathBuf::from);
-            let options = super::prepare::Options {
-                root,
-                import: server_jar.is_some(),
-                minecraft_dir: Some(minecraft),
-                server_jar,
-                java_home: Some(java.into()),
-                inputs: Default::default(),
-                output: None,
-            };
-            super::prepare::prepare(&options, &log).map(|_| ())
+            let next = args.next();
+            if next.as_deref() == Some(std::ffi::OsStr::new(PRISM_WORKER)) {
+                let options = super::prepare::Options {
+                    root: root.clone(),
+                    import: true,
+                    minecraft_dir: None,
+                    server_jar: None,
+                    java_home: Some(java.into()),
+                    inputs: super::prepare::artifacts::Inputs {
+                        prism_dir: Some(minecraft),
+                        ..Default::default()
+                    },
+                    output: None,
+                };
+                super::prepare::prepare(&options, &log).and_then(|resources| {
+                    super::prepare::add_assets(
+                        "sounds",
+                        &root,
+                        Some(&resources),
+                        None,
+                        &options.inputs,
+                        &log,
+                    )
+                    .map(|_| ())
+                })
+            } else {
+                let server_jar = next.map(PathBuf::from);
+                let options = super::prepare::Options {
+                    root,
+                    import: server_jar.is_some(),
+                    minecraft_dir: Some(minecraft),
+                    server_jar,
+                    java_home: Some(java.into()),
+                    inputs: Default::default(),
+                    output: None,
+                };
+                super::prepare::prepare(&options, &log).map(|_| ())
+            }
         }
     };
     Some(match result {

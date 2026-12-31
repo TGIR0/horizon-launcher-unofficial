@@ -2567,6 +2567,11 @@ fn should_refill_own_store(own: &Path, resources: &Path) -> bool {
 /// the files already whole. Called where a download is expected (`reuse_prepared_everywhere`), never
 /// on Play.
 fn refill_own_store(tag: &str) {
+    if crate::account::client_id().is_none()
+        || crate::offline::has_offline_account(&crate::account::Accounts::load())
+    {
+        return;
+    }
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let own = data_dir().join("minecraft");
     let resources = resources_at(&versions_dir().join(tag));
@@ -2681,6 +2686,9 @@ fn minecraft_folders() -> Vec<PathBuf> {
 /// The official launcher's game directory, else the first other launcher's found
 /// (sources.rs); preparing looks in all of them anyway.
 pub fn default_minecraft_dir() -> Option<PathBuf> {
+    if let Some(source) = crate::offline::auto_detect_sources(None).into_iter().next() {
+        return Some(source.path);
+    }
     let folders = sources::Folders::current()?;
     sources::known_folders(sources::Os::current(), &folders)
         .into_iter()
@@ -2971,7 +2979,7 @@ pub(crate) const GLIBC_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
 
 /// Runs `cmd` with Java at `home`: JAVA_HOME names it and its `bin` leads the PATH, as the
 /// versions' own preparers look for Java.
-fn with_java(cmd: &mut Command, home: &Path) {
+pub(crate) fn with_java(cmd: &mut Command, home: &Path) {
     let mut path = vec![home.join("bin")];
     path.extend(
         std::env::var_os("PATH")
@@ -3080,6 +3088,26 @@ fn preparer(
     let version = game_version(tag);
     let dir = version_dir(tag);
     let reused = prepare::artifacts::reuse_imported(&dir, &|line| log(line.to_string()))?;
+    let offline_local_only = !crate::developer_offline::enabled(tag)
+        && (crate::offline::has_offline_account(&account::Accounts::load())
+            || account::client_id().is_none());
+    if offline_local_only {
+        let major = crate::offline::java_major_for(&dir);
+        let explicit = (from == MinecraftFrom::Install && !minecraft.as_os_str().is_empty())
+            .then_some(minecraft);
+        let binary = preparer_binary(&dir);
+        set_prepare_step(PrepareStep::Java);
+        return crate::offline::build_local_preparer_command(
+            &dir,
+            binary.as_deref(),
+            &version,
+            major,
+            !prepare::exporters::available(&dir),
+            reused,
+            explicit,
+            log,
+        );
+    }
     let chosen = minecraft.to_path_buf();
     // Resolved even when the game files are reused: the assets still come from the install.
     let pins = read_json(&dir.join("research-lock.json"))
@@ -3269,6 +3297,9 @@ fn sounds(
     log: &dyn Fn(String),
     stop: &prepare_job::Stop<'_>,
 ) {
+    if crate::offline::detect_prism_root(minecraft).is_some() {
+        return;
+    }
     let dir = version_dir(tag);
     let external = external.filter(|sounds| {
         let mut cmd = crate::process::command(sounds.get_program());
@@ -3914,8 +3945,13 @@ pub fn client_command_in(tag: &str, home: PathBuf) -> Command {
     let mut cmd = crate::android::client(tag);
     #[cfg(not(target_os = "android"))]
     let mut cmd = Command::new(client_program(tag));
-    if crate::developer_install::uses_developer(tag) {
+    if crate::developer_install::uses_developer(tag)
+        || std::env::var_os("HORIZON_TELEMETRY_URL").is_none()
+    {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
+    }
+    if std::env::var_os("HORIZON_NO_HEARTBEAT").is_none() {
+        cmd.env("HORIZON_NO_HEARTBEAT", "1");
     }
     crate::run_leases::mark(&mut cmd, &version_dir(tag));
     strip_launcher_render_env(&mut cmd);
@@ -3958,8 +3994,13 @@ pub fn server_command(tag: &str, folder: &Path) -> Result<Command, String> {
     // player's saves and options.
     crate::instances::refuse_server_paths(&[folder, &program, &resources])?;
     let mut cmd = Command::new(program);
-    if crate::developer_install::uses_developer(tag) {
+    if crate::developer_install::uses_developer(tag)
+        || std::env::var_os("HORIZON_TELEMETRY_URL").is_none()
+    {
         cmd.env("HORIZON_TELEMETRY_URL", "off");
+    }
+    if std::env::var_os("HORIZON_NO_HEARTBEAT").is_none() {
+        cmd.env("HORIZON_NO_HEARTBEAT", "1");
     }
     crate::run_leases::mark(&mut cmd, &version_dir(tag));
     // A relative home would resolve again against the child's own working directory
@@ -4645,10 +4686,13 @@ fn releases_and_updates_with(
     let horizon = horizon_update(&releases, &installed_versions)
         .or_else(|| architecture_update(&releases, &installed_versions));
     on_releases(Ok((releases, list_links(list))));
-    Ok(Updates {
-        horizon,
-        launcher: launcher_update(&launchers(list)),
-    })
+    // Keep official Horizon launcher updates from overwriting this unofficial offline fork.
+    let launcher = if account::client_id().is_some() {
+        launcher_update(&launchers(list))
+    } else {
+        None
+    };
+    Ok(Updates { horizon, launcher })
 }
 
 /// If the selected installed game has the wrong architecture, offer the same release again so

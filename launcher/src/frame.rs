@@ -1049,6 +1049,12 @@ impl Launcher {
             .children(self.glass_account_menu(cx));
 
         // Signing in with Microsoft, while nobody is: the mockup's button.
+        let offline_only = account::client_id().is_none();
+        let sign_in_label = if offline_only {
+            "Create offline profile"
+        } else {
+            "Sign in with Microsoft"
+        };
         let sign_in = self.accounts.selected().is_none().then(|| {
             keyboard(
                 div()
@@ -1063,16 +1069,16 @@ impl Launcher {
                     .bg(white(fill::BUTTON))
                     .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
                     .cursor_pointer()
-                    .child(microsoft::logo(16.))
+                    .when(!offline_only, |d| d.child(microsoft::logo(16.)))
                     .when(!tight, |d| {
                         d.child(
                             ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                                .child(tr("Sign in with Microsoft")),
+                                .child(tr(sign_in_label)),
                         )
                     })
-                    .when(tight, |d| d.tooltip(ui::tip(tr("Sign in with Microsoft"))))
+                    .when(tight, |d| d.tooltip(ui::tip(tr(sign_in_label))))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_sign_in();
+                        this.sign_in_to_play();
                         cx.notify();
                     })),
                 &t,

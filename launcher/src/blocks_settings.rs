@@ -867,8 +867,10 @@ impl Launcher {
         let mut rows = div().flex().flex_col();
         let mut n = 0;
         let selected = self.accounts.selected.clone();
+        let offline_uuids = horizon_launcher::offline::offline_uuids();
         for (i, a) in self.accounts.accounts.clone().into_iter().enumerate() {
             let plays = selected.as_ref() == Some(&a.uuid);
+            let is_offline = offline_uuids.contains(&a.uuid);
             let uuid = a.uuid.clone();
             let mut actions = div().flex().gap(px(4.));
             // No "Play offline" button: clearing the selection means the first
@@ -902,32 +904,39 @@ impl Launcher {
             let status = self.auth_status.get(&uuid);
             let needs_sign_in =
                 status.is_some_and(|s| s.state == account::session::State::SignInRequired);
-            let refresh_id = uuid.clone();
-            let refresh = button(
-                format!("refresh-{i}"),
-                if busy {
-                    "Checking…"
-                } else if needs_sign_in {
-                    "Sign in again"
+            if !is_offline {
+                let refresh_id = uuid.clone();
+                let refresh = button(
+                    format!("refresh-{i}"),
+                    if busy {
+                        "Checking…"
+                    } else if needs_sign_in {
+                        "Sign in again"
+                    } else {
+                        "Refresh"
+                    },
+                    Kind::Ghost,
+                    &t,
+                );
+                actions = actions.child(if busy {
+                    disabled(refresh)
                 } else {
-                    "Refresh"
-                },
+                    refresh.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if needs_sign_in {
+                            this.re_sign_in(&refresh_id);
+                        } else {
+                            this.refresh_account(refresh_id.clone());
+                        }
+                        cx.notify();
+                    }))
+                });
+            }
+            let sign_out = button(
+                format!("sign-out-{i}"),
+                if is_offline { "Remove" } else { "Sign out" },
                 Kind::Ghost,
                 &t,
             );
-            actions = actions.child(if busy {
-                disabled(refresh)
-            } else {
-                refresh.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if needs_sign_in {
-                        this.re_sign_in(&refresh_id);
-                    } else {
-                        this.refresh_account(refresh_id.clone());
-                    }
-                    cx.notify();
-                }))
-            });
-            let sign_out = button(format!("sign-out-{i}"), "Sign out", Kind::Ghost, &t);
             actions = actions.child(if busy {
                 disabled(sign_out)
             } else {
@@ -958,7 +967,11 @@ impl Launcher {
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
+                        .child(tr(if is_offline && plays {
+                            "Offline profile · plays"
+                        } else if is_offline {
+                            "Offline profile"
+                        } else if plays {
                             "Microsoft account · plays"
                         } else {
                             "Microsoft account"
@@ -1050,7 +1063,9 @@ impl Launcher {
             Some(SignInState::Starting | SignInState::Code(_) | SignInState::Working(_))
         );
         let detail = match &self.sign_in_state {
-            _ if !configured => div().child(tr(account::NOT_CONFIGURED)),
+            _ if !configured => div().child(tr(
+                "Play offline using your own local Prism Launcher or Minecraft files. Nothing is downloaded from Mojang.",
+            )),
             Some(SignInState::Starting) => div().child(tr("Asking Microsoft…")),
             Some(SignInState::Working(phase)) => div().child(tr(phase.label())),
             Some(SignInState::Code(code)) => div()

@@ -267,6 +267,7 @@ impl Render for Launcher {
                     }
                     "escape" if this.welcome_escape() => {}
                     "escape" if this.consent_escape() => {}
+                    "escape" if this.owner_escape() => {}
                     "escape" if this.native_log_escape() => {}
                     "escape" if this.servers_escape() => {}
                     "escape" if this.instance_escape() => {}
@@ -404,7 +405,7 @@ impl Render for Launcher {
             root = root.child(self.consent_screen(cx));
         }
         if self.asking_owner() {
-            root = root.child(self.owner_screen(cx));
+            root = root.child(self.owner_screen(window, cx));
         }
         root = root.children(self.held_dialog(window, cx));
         root = root.children(self.build_import_consent(window, cx));

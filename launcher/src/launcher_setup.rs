@@ -316,6 +316,7 @@ impl Launcher {
             keychain: None,
             owner: None,
             owner_screen_open: false,
+            offline_dialog: offline_ui::OfflineDialog::new(cx),
             starting_client: None,
             starting_instance: None,
             pre_launch_stop: None,

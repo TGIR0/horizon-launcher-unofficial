@@ -72,6 +72,7 @@ pub(super) fn after_first_frame(window: &mut Window, work: impl FnOnce() + Send 
 fn run_launcher() {
     // First, before any other thread reads the environment.
     horizon_launcher::update_handoff::take_min_restarted_env();
+    horizon_launcher::offline::init_fork_defaults();
     if let Some(code) = backend::prepare_job::worker() {
         std::process::exit(code);
     }

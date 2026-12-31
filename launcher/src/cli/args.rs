@@ -130,6 +130,11 @@ pub(super) enum AccountCmd {
     },
     /// Play as this account
     Select { who: String },
+    /// Create and select a local offline profile (no Microsoft sign-in, no Mojang downloads)
+    AddOffline {
+        /// Offline player name (3 to 16 ASCII letters, numbers, or underscores)
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]

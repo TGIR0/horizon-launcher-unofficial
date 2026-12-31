@@ -159,6 +159,7 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
     match action {
         AccountCmd::List => {
             let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
+            let offline_uuids = horizon_launcher::offline::offline_uuids();
             let store = (!uuids.is_empty()).then(account::store);
             let statuses = store
                 .map(|store| account::session::statuses(store, &uuids))
@@ -168,6 +169,7 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
                     "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| serde_json::json!({
                         "name": a.name, "uuid": a.uuid,
                         "selected": accounts.selected.as_ref() == Some(&a.uuid),
+                        "offline": offline_uuids.contains(&a.uuid),
                         "authentication": status,
                     })).collect::<Vec<_>>(),
                     "sign_in_configured": account::client_id().is_some(),
@@ -175,8 +177,7 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
                 }));
             } else if accounts.accounts.is_empty() {
                 println!(
-                    "No Microsoft account signed in. Play needs one that owns Minecraft: Java \
-                     Edition: horizon-launcher account sign-in"
+                    "No profile configured. Create an offline profile with: horizon-launcher account add-offline <name>"
                 );
             } else {
                 for (a, status) in accounts.accounts.iter().zip(statuses) {
@@ -185,6 +186,10 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
                     } else {
                         " "
                     };
+                    if offline_uuids.contains(&a.uuid) {
+                        println!("{mark} {}  {}  Offline profile", a.name, a.uuid);
+                        continue;
+                    }
                     if cfg!(target_os = "macos")
                         && status.state == account::session::State::SignInRequired
                     {
@@ -207,6 +212,16 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
             }
         }
         AccountCmd::Refresh { who } => {
+            let a = find(&accounts, &who)?;
+            if horizon_launcher::offline::is_account_offline(&a) {
+                let status = horizon_launcher::offline::offline_status();
+                if as_json {
+                    json(serde_json::to_value(&status).map_err(|e| e.to_string())?);
+                } else {
+                    println!("{}: {}", a.name, status.message);
+                }
+                return Ok(());
+            }
             let status =
                 account::session::refresh(&who)?.after_this_process(account::take_unsaved());
             if as_json {
@@ -219,6 +234,12 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
         }
         AccountCmd::SignIn { target: Some(who) } => {
             let a = find(&accounts, &who)?;
+            if horizon_launcher::offline::is_account_offline(&a) {
+                return Err(format!(
+                    "{} is an offline profile and does not use Microsoft sign-in.",
+                    a.name
+                ));
+            }
             let sign_in = account::SignIn::start_for(a.clone());
             let mut shown = false;
             let signed_in = loop {
@@ -283,6 +304,22 @@ pub(super) fn account_command(action: AccountCmd, as_json: bool) -> Result<(), S
             accounts.play_as(&a.uuid)?;
             accounts.save()?;
             println!("The game plays as {}.", a.name);
+        }
+        AccountCmd::AddOffline { name } => {
+            let added = horizon_launcher::offline::add_profile(&name)?;
+            if as_json {
+                json(serde_json::json!({
+                    "name": added.name,
+                    "uuid": added.uuid,
+                    "offline": true,
+                }));
+            } else {
+                println!(
+                    "Offline profile {} ({}) selected.",
+                    added.name,
+                    horizon_launcher::offline::profile::format_uuid(&added.uuid)
+                );
+            }
         }
     }
     Ok(())

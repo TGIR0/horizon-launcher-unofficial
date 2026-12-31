@@ -84,6 +84,7 @@ mod native_registry_consent;
 mod nav_strip;
 mod new_instance;
 mod notes_cache;
+mod offline_ui;
 mod owner_page;
 mod packs_page;
 mod pad_nav;
@@ -592,6 +593,7 @@ struct Launcher {
     owner: Option<bool>,
     /// Play was refused (or Home's Sign in pressed): the owner gate's screen is open.
     owner_screen_open: bool,
+    offline_dialog: offline_ui::OfflineDialog,
     /// The game is waiting for its session (a token renewal), or a Java instance for its files
     /// and Java (`start_java`), before it starts.
     starting_client: Option<String>,

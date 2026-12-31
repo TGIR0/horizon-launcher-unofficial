@@ -2567,6 +2567,9 @@ impl Accounts {
     /// Whether an account here owned the game at its last check (the keychain's answer, no
     /// request): what Play needs.
     pub fn has_owner(&self, store: &dyn SecretStore) -> bool {
+        if crate::offline::has_offline_account(self) {
+            return true;
+        }
         // The selected account first: it owning the game ends the search after one account's
         // item, without waiting for any other keychain reads.
         let selected = self.selected();
@@ -2621,14 +2624,20 @@ impl Accounts {
         let _operation = session::lock(store)?;
         // Not `load_from`: a list that can't be read would be saved back as an empty one.
         let mut accounts = Self::read_from(path)?;
+        let was_offline = crate::offline::is_offline_uuid(uuid);
         accounts.remove(store, uuid)?;
         accounts.save_to(path)?;
+        if was_offline {
+            crate::offline::remove_offline_record(uuid);
+        }
         Ok(accounts)
     }
 
     /// [`Self::sign_out`]'s change to the list; the caller holds the accounts' lock.
     fn remove(&mut self, store: &dyn SecretStore, uuid: &str) -> Result<(), String> {
-        store.delete(uuid)?;
+        if !crate::offline::is_offline_uuid(uuid) {
+            store.delete(uuid)?;
+        }
         self.accounts.retain(|a| a.uuid != uuid);
         if self.selected.as_deref() == Some(uuid) {
             // Whom Play would start as ([`launch_for_game`]), so that the window shows them.
@@ -2681,6 +2690,8 @@ pub struct Launch {
     /// An account the services said owns the game just now, the selected one first: who the
     /// launcher may download the game for.
     pub owner: Option<(Account, Secrets)>,
+    /// Selected offline profile for local play (never authorizes Mojang downloads).
+    pub offline_account: Option<Account>,
     /// A renewed sign-in the keychain refused to keep: it plays now, and may have to sign in
     /// again next time.
     pub unsaved: Option<String>,
@@ -2774,6 +2785,9 @@ fn launch_inner(
     for account in order {
         if owned {
             break;
+        }
+        if crate::offline::is_account_offline(&account) {
+            continue;
         }
         let plays = Some(&account.uuid) == selected.as_ref();
         let mut operation = session::lock_within(store, Some(Duration::ZERO));
@@ -2894,6 +2908,16 @@ pub fn launch_for_game(
 ) -> Result<Launch, NoOwner> {
     if accounts.selected().is_none() {
         accounts.selected = accounts.accounts.first().map(|a| a.uuid.clone());
+    }
+    if let Some(account) = accounts
+        .selected()
+        .filter(|a| crate::offline::is_account_offline(a))
+        .cloned()
+    {
+        return Ok(Launch {
+            offline_account: Some(account),
+            ..Launch::default()
+        });
     }
     let pass = launch(ep, client_id, store, accounts)?;
     // This pass's verdict first: a session means the services just said the
@@ -3192,6 +3216,8 @@ pub struct GameSession {
     pub file: Option<PathBuf>,
     /// Why the account plays offline this time, if it does.
     pub offline: Option<String>,
+    /// Offline player name passed via `--name` when playing with an offline profile.
+    pub offline_name: Option<String>,
     /// The other accounts' sessions, for splitscreen players (`account_sessions`).
     pub env: Vec<(&'static str, String)>,
     /// The account that plays on its kept ownership answer ([`Launch::recheck`]): ask again once
@@ -3269,6 +3295,7 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
     let mut out = GameSession {
         env,
         offline: pass.offline,
+        offline_name: pass.offline_account.map(|a| a.name),
         recheck: pass.recheck,
         ..GameSession::default()
     };

@@ -1,0 +1,3 @@
+# Ed25519 public key for TGIR0/horizon-launcher-unofficial Windows launcher releases.
+# Private key is stored only in GitHub Actions secret FORK_RELEASE_SIGNING_KEY.
+n2BVN14Y6JUlYU0alWCzD+YwR7BbPrn2ARvj+9uX5Rw=
