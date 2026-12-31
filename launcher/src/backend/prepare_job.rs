@@ -278,13 +278,13 @@ fn run(
 const WORKER: &str = "--horizon-prepare-worker";
 const PRISM_WORKER: &str = "--prism-dir";
 
-pub(super) fn linked(root: &Path, minecraft: &Path) -> Result<Command, String> {
+pub(crate) fn linked(root: &Path, minecraft: &Path) -> Result<Command, String> {
     let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     cmd.arg(WORKER).arg(root).arg(minecraft);
     Ok(cmd)
 }
 
-pub(super) fn linked_prism(
+pub(crate) fn linked_prism(
     root: &Path,
     prism_dir: &Path,
     java_home: &Path,

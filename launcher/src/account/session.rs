@@ -129,7 +129,7 @@ pub(super) fn process_lock() -> &'static Mutex<()> {
     &OPERATIONS
 }
 
-pub(super) struct Operation<'a> {
+pub(crate) struct Operation<'a> {
     _process: MutexGuard<'a, ()>,
     _file: Option<File>,
 }
@@ -141,7 +141,7 @@ pub(super) const BUSY: &str = "Another account operation is running. Try again i
 
 /// Serialize refresh with sign-in, sign-out and launch, before reading any credential.
 /// The file is a lock only: it never contains tokens. Fail closed if locking fails.
-pub(super) fn lock(store: &dyn SecretStore) -> Result<Operation<'_>, String> {
+pub(crate) fn lock(store: &dyn SecretStore) -> Result<Operation<'_>, String> {
     lock_within(store, None)
 }
 
